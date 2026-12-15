@@ -290,6 +290,72 @@ variable "consumer_groups" {
   default = {}
 }
 
+variable "eventhub_endpoints" {
+  description = <<EOF
+  (Optional) A map of Event Hub custom endpoints managed as standalone `azurerm_iothub_endpoint_eventhub` resources
+  instead of inline `endpoint` blocks on the IoT Hub. Use this (together with `standalone_routes`) when the endpoints must be
+  created AFTER something that depends on the IoT Hub identity, e.g. an RBAC role assignment for `principal_id`:
+  inline endpoints live in the same resource that creates the identity, so that ordering is otherwise impossible.
+  Cannot be combined with inline `endpoints` / `routes`. Defaults to an empty map.
+    map(object({
+      name (as map key)   = (Required) The name of the endpoint. Reserved names: events, operationsMonitoringEvents, fileNotifications and $default.
+      authentication_type = (Optional) keyBased or identityBased. Defaults to keyBased.
+      connection_string   = (Optional) Connection string of the Event Hub. Required when authentication_type is keyBased.
+      identity_id         = (Optional) ID of a User Assigned Managed Identity. When omitted with identityBased the system-assigned identity is used.
+      endpoint_uri        = (Optional) Event Hubs namespace URI. Required when authentication_type is identityBased.
+      entity_path         = (Optional) Event Hub name. Required when authentication_type is identityBased.
+      resource_group_name = (Optional) Resource group of the endpoint. Defaults to the IoT Hub resource group.
+    }))
+  EOF
+  type = map(object({
+    authentication_type = optional(string, "keyBased")
+    connection_string   = optional(string)
+    identity_id         = optional(string)
+    endpoint_uri        = optional(string)
+    entity_path         = optional(string)
+    resource_group_name = optional(string)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for e in values(var.eventhub_endpoints) : contains(["keyBased", "identityBased"], e.authentication_type)])
+    error_message = "eventhub_endpoints[*].authentication_type must be either keyBased or identityBased."
+  }
+}
+
+variable "standalone_routes" {
+  description = <<EOF
+  (Optional) A map of routes managed as standalone `azurerm_iothub_route` resources instead of inline `route` blocks.
+  Required when `eventhub_endpoints` is used, because inline routes would be evaluated before the standalone endpoints exist.
+  Cannot be combined with inline `endpoints` / `routes`. Defaults to an empty map.
+    map(object({
+      name (as map key) = (Required) The name of the route.
+      source            = (Required) The source of the routing rule, e.g. DeviceMessages, DeviceConnectionStateEvents.
+      endpoint_names    = (Required) The endpoints to route to (standalone `eventhub_endpoints` keys or built-in `events`).
+      enabled           = (Optional) Whether the route is enabled. Defaults to true.
+      condition         = (Optional) The routing query. Defaults to true.
+    }))
+  EOF
+  type = map(object({
+    source         = string
+    endpoint_names = list(string)
+    enabled        = optional(bool, true)
+    condition      = optional(string)
+  }))
+  default = {}
+}
+
+variable "standalone_resources_dependency" {
+  description = <<EOF
+  (Optional) A list of values (typically resource IDs) that the standalone endpoints and routes must wait for before being created.
+  Pass e.g. `[time_sleep.role_propagation.id]` to guarantee an RBAC role assignment on the IoT Hub identity exists (and has propagated)
+  before identity-based endpoints are created. This only delays `eventhub_endpoints` / `standalone_routes`, never the IoT Hub itself,
+  so it does not create a dependency cycle with resources that consume `principal_id`.
+  EOF
+  type        = list(string)
+  default     = []
+}
+
 variable "tags" {
   type        = map(string)
   description = "(Optional) A mapping of tags to assign to the resource."

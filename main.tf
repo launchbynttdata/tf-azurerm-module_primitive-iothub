@@ -127,6 +127,56 @@ resource "azurerm_iothub" "instance" {
   }
 
   tags = local.tags
+
+  lifecycle {
+    precondition {
+      condition = (
+        length(var.eventhub_endpoints) + length(var.standalone_routes) == 0 ||
+        (length(var.endpoints) == 0 && length(var.routes) == 0)
+      )
+      error_message = "Inline `endpoints`/`routes` cannot be combined with standalone `eventhub_endpoints`/`standalone_routes`: Azure/azurerm do not support mixing both styles on the same IoT Hub. Use one style only."
+    }
+  }
+}
+
+# Gate used to delay standalone endpoints/routes until caller-provided dependencies
+# (e.g. an RBAC role assignment + propagation wait) are satisfied. The IoT Hub itself never
+# depends on this, so callers can safely build the dependency from `principal_id`.
+resource "terraform_data" "standalone_resources_gate" {
+  count = length(var.eventhub_endpoints) + length(var.standalone_routes) > 0 ? 1 : 0
+
+  input = var.standalone_resources_dependency
+}
+
+resource "azurerm_iothub_endpoint_eventhub" "eventhub_endpoints" {
+  for_each = var.eventhub_endpoints
+
+  name                = each.key
+  resource_group_name = coalesce(each.value.resource_group_name, var.resource_group_name)
+  iothub_id           = azurerm_iothub.instance.id
+
+  authentication_type = each.value.authentication_type
+  connection_string   = each.value.authentication_type == "keyBased" ? each.value.connection_string : null
+  identity_id         = each.value.identity_id
+  endpoint_uri        = each.value.authentication_type == "identityBased" ? each.value.endpoint_uri : null
+  entity_path         = each.value.authentication_type == "identityBased" ? each.value.entity_path : null
+
+  depends_on = [terraform_data.standalone_resources_gate]
+}
+
+resource "azurerm_iothub_route" "standalone_routes" {
+  for_each = var.standalone_routes
+
+  name                = each.key
+  resource_group_name = var.resource_group_name
+  iothub_name         = azurerm_iothub.instance.name
+
+  source         = each.value.source
+  condition      = coalesce(each.value.condition, "true")
+  endpoint_names = each.value.endpoint_names
+  enabled        = each.value.enabled
+
+  depends_on = [terraform_data.standalone_resources_gate, azurerm_iothub_endpoint_eventhub.eventhub_endpoints]
 }
 
 resource "azurerm_iothub_consumer_group" "consumer_groups" {
